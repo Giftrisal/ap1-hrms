@@ -13,7 +13,7 @@ import { sendGoinfiSms, formatLicenseExpirySmsMessage, SmsSendResult } from '@/l
 export const DEFAULT_CLIENT_PHONE = '9801239000'; // AP1 TV Master Admin / Management contact
 
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://ignoatjmfuhdxrmjycpp.supabase.co';
-const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
+const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'mock-service-role-key-for-standalone-fallback';
 
 // Master Supabase client with service role for global cloud synchronization
 const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY, {

@@ -372,6 +372,14 @@ export default function LoginPage() {
             >
               Goinfi Labs
             </a>
+            {' • '}
+            <a
+              href="/privacy-policy"
+              target="_blank"
+              className="text-purple-400 hover:text-purple-300 underline underline-offset-2 transition-colors font-medium"
+            >
+              Privacy Policy
+            </a>
           </p>
         </div>
       </div>

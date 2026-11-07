@@ -277,9 +277,9 @@ export default function AttendancePage() {
               return true;
             });
             try {
-              localStorage.setItem('goinfi_attendance_records', JSON.stringify(cleaned.slice(0, 500)));
+              localStorage.setItem('goinfi_attendance_records', JSON.stringify(cleaned.slice(0, 3000)));
             } catch (e) {}
-            return cleaned.slice(0, 200).map((r: any) => {
+            return cleaned.slice(0, 3000).map((r: any) => {
               let rec = { ...r };
               if (!rec.out_time || rec.in_time === rec.out_time) {
                 rec.worked_hours = 0;
@@ -481,7 +481,7 @@ export default function AttendancePage() {
     setRecords(newList);
     if (typeof window !== 'undefined') {
       try {
-        localStorage.setItem('goinfi_attendance_records', JSON.stringify(newList.slice(0, 200)));
+        localStorage.setItem('goinfi_attendance_records', JSON.stringify(newList.slice(0, 3000)));
       } catch (e) {}
     }
   };
@@ -691,7 +691,7 @@ export default function AttendancePage() {
 
           if (hasChanges && typeof window !== 'undefined') {
             try {
-              localStorage.setItem('goinfi_attendance_records', JSON.stringify(updated.slice(0, 200)));
+              localStorage.setItem('goinfi_attendance_records', JSON.stringify(updated.slice(0, 3000)));
             } catch (e) {}
           }
           return updated;

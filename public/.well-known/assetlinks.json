@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.ap1hdtv.hr",
+      "sha256_cert_fingerprints": [
+        "AE:E2:82:FD:65:65:08:3B:1B:B5:5A:83:A5:8D:CB:E8:DA:43:0C:C0:BF:8D:F7:4D:31:4D:B0:D2:1C:78:45:CF"
+      ]
+    }
+  }
+]

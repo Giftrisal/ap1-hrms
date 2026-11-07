@@ -3,7 +3,7 @@ import path from 'path';
 import { createClient } from '@supabase/supabase-js';
 
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://ignoatjmfuhdxrmjycpp.supabase.co';
-const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
+const SUPABASE_SERVICE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'mock-service-role-key-for-standalone-fallback';
 
 export const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_KEY, {
   auth: { persistSession: false }
@@ -127,7 +127,7 @@ export async function savePunches(logs: any[], lastSyncTime: string, lastDeviceI
   };
 
   const payload = {
-    logs: sorted.slice(0, 1000),
+    logs: sorted.slice(0, 5000),
     lastSyncTime,
     lastDeviceIp,
     updatedAt: new Date().toISOString()

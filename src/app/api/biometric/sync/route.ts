@@ -41,7 +41,7 @@ export async function POST(req: NextRequest) {
 
     const merged = [...newUnique, ...current.logs]
       .sort((a, b) => (b.punch_time || '').localeCompare(a.punch_time || ''))
-      .slice(0, 1000);
+      .slice(0, 5000);
     await savePunches(merged, syncTime, deviceIp);
 
     return NextResponse.json({

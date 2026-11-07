@@ -80,9 +80,10 @@ export function formatDailyAbsentAlert(dateStr: string, absentStaff: string[], l
 
 // 2. Real-time 30+ min Late Alert
 export function formatLateAlert(employeeName: string, minutesLate: number, timeStr: string): string {
-  return `🚨 *Goinfi-HR Late Arrival Alert*\n\n` +
+  const portalBase = process.env.HR_API_URL || 'https://hr.ap1hdtv.com';
+  return `🚨 *AP1-HRMS Late Arrival Alert*\n\n` +
          `Employee *${employeeName}* punched in at *${timeStr}* (${minutesLate} minutes after official start).\n\n` +
-         `Please review attendance status in the dashboard: http://localhost:3000/attendance`;
+         `Please review attendance status in the dashboard: ${portalBase}/attendance`;
 }
 
 // 3. Payslip Notification
