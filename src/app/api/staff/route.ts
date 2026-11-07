@@ -153,6 +153,18 @@ export async function GET() {
     saveStaffDirectory(staff, registrations).catch(() => {});
   }
 
+  // Sort staff serially by biometric PIN number (1, 2, 3...) ascending
+  sanitizedStaff.sort((a: any, b: any) => {
+    const rawA = a.biometric_pin ?? a.id ?? '';
+    const rawB = b.biometric_pin ?? b.id ?? '';
+    const digitsA = String(rawA).replace(/\D/g, '');
+    const digitsB = String(rawB).replace(/\D/g, '');
+    const pinA = digitsA ? parseInt(digitsA, 10) : 999999;
+    const pinB = digitsB ? parseInt(digitsB, 10) : 999999;
+    if (pinA !== pinB) return pinA - pinB;
+    return (a.full_name || '').localeCompare(b.full_name || '');
+  });
+
   return NextResponse.json(
     {
       success: true,

@@ -61,6 +61,21 @@ interface HardwareStatus {
   totalLogs: number;
 }
 
+export function sortAttendanceByPin<T extends { employee_pin?: string | number; biometric_pin?: string | number; id?: string; employee_name?: string; full_name?: string }>(list: T[]): T[] {
+  return [...list].sort((a, b) => {
+    const rawA = a.employee_pin ?? a.biometric_pin ?? a.id ?? '';
+    const rawB = b.employee_pin ?? b.biometric_pin ?? b.id ?? '';
+    const digitsA = String(rawA).replace(/\D/g, '');
+    const digitsB = String(rawB).replace(/\D/g, '');
+    const pinA = digitsA ? parseInt(digitsA, 10) : 999999;
+    const pinB = digitsB ? parseInt(digitsB, 10) : 999999;
+    if (pinA !== pinB) return pinA - pinB;
+    const nameA = a.employee_name || a.full_name || '';
+    const nameB = b.employee_name || b.full_name || '';
+    return nameA.localeCompare(nameB);
+  });
+}
+
 export function getLocalDateStr(dateObj: Date = new Date()): string {
   const y = dateObj.getFullYear();
   const m = String(dateObj.getMonth() + 1).padStart(2, '0');
@@ -298,7 +313,20 @@ export default function AttendancePage() {
   });
 
   // Staff directory for matching & quick-assign
-  const [staffList, setStaffList] = useState<Employee[]>([]);
+  const [staffList, setStaffList] = useState<Employee[]>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const saved = localStorage.getItem('goinfi_staff_list');
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed)) {
+            return sortAttendanceByPin<Employee>(parsed);
+          }
+        }
+      } catch (e) {}
+    }
+    return [];
+  });
 
   // Filters & State - strictly defaults to today's local date
   const [selectedDate, setSelectedDate] = useState<string>(() => getLocalDateStr());
@@ -492,10 +520,11 @@ export default function AttendancePage() {
       const res = await fetch('/api/staff');
       const data = await res.json();
       if (data.success && Array.isArray(data.staff)) {
-        setStaffList(data.staff);
+        const sorted = sortAttendanceByPin<Employee>(data.staff);
+        setStaffList(sorted);
         if (typeof window !== 'undefined') {
           try {
-            const sanitized = data.staff.map((s: any) => ({
+            const sanitized = sorted.map((s: any) => ({
               ...s,
               photo_url: s.photo_url?.startsWith('data:') ? undefined : s.photo_url
             }));
@@ -1107,39 +1136,42 @@ export default function AttendancePage() {
       }
     });
 
-    return evaluated;
+    // Sort evaluated records serially by biometric PIN (1, 2, 3...) ascending
+    return sortAttendanceByPin(evaluated);
   }, [staffList, records, selectedDate]);
 
   // Derived filtered records for table - STRICTLY filtered by selectedDate & active filters
   const filteredRecords = useMemo(() => {
-    return dailyEvaluatedList.filter(r => {
-      // 1. Department match
-      if (departmentFilter !== 'ALL' && r.department_name !== departmentFilter) return false;
+    return sortAttendanceByPin(
+      dailyEvaluatedList.filter(r => {
+        // 1. Department match
+        if (departmentFilter !== 'ALL' && r.department_name !== departmentFilter) return false;
 
-      // 2. Status filter
-      if (statusFilter === 'IN_OFFICE') {
-        if (!r.in_time || r.out_time) return false;
-      } else if (statusFilter === 'COMPLETED') {
-        if (!r.in_time || !r.out_time) return false;
-      } else if (statusFilter === 'WEEK_OFF') {
-        if (r.status !== 'WEEK_OFF' && r.status !== 'WEEKEND') return false;
-      } else if (statusFilter === 'HOLIDAY_PENDING') {
-        if (r.holiday_work_status !== 'PENDING_APPROVAL') return false;
-      } else if (statusFilter !== 'ALL') {
-        if (r.status !== statusFilter) return false;
-      }
+        // 2. Status filter
+        if (statusFilter === 'IN_OFFICE') {
+          if (!r.in_time || r.out_time) return false;
+        } else if (statusFilter === 'COMPLETED') {
+          if (!r.in_time || !r.out_time) return false;
+        } else if (statusFilter === 'WEEK_OFF') {
+          if (r.status !== 'WEEK_OFF' && r.status !== 'WEEKEND') return false;
+        } else if (statusFilter === 'HOLIDAY_PENDING') {
+          if (r.holiday_work_status !== 'PENDING_APPROVAL') return false;
+        } else if (statusFilter !== 'ALL') {
+          if (r.status !== statusFilter) return false;
+        }
 
-      // 3. Search query
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase();
-        const matchesName = r.employee_name?.toLowerCase().includes(q) ?? false;
-        const matchesPin = r.employee_pin?.includes(q) ?? false;
-        const matchesDept = r.department_name?.toLowerCase().includes(q) ?? false;
-        if (!matchesName && !matchesPin && !matchesDept) return false;
-      }
+        // 3. Search query
+        if (searchQuery.trim()) {
+          const q = searchQuery.toLowerCase();
+          const matchesName = r.employee_name?.toLowerCase().includes(q) ?? false;
+          const matchesPin = r.employee_pin?.includes(q) ?? false;
+          const matchesDept = r.department_name?.toLowerCase().includes(q) ?? false;
+          if (!matchesName && !matchesPin && !matchesDept) return false;
+        }
 
-      return true;
-    });
+        return true;
+      })
+    );
   }, [dailyEvaluatedList, departmentFilter, statusFilter, searchQuery]);
 
   // KPI Metrics for selected date

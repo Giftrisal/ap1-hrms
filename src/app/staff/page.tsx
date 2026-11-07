@@ -48,6 +48,19 @@ import {
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 
+export const sortStaffByPin = (list: Employee[]): Employee[] => {
+  return [...list].sort((a, b) => {
+    const rawA = a.biometric_pin ?? a.id ?? '';
+    const rawB = b.biometric_pin ?? b.id ?? '';
+    const digitsA = String(rawA).replace(/\D/g, '');
+    const digitsB = String(rawB).replace(/\D/g, '');
+    const pinA = digitsA ? parseInt(digitsA, 10) : 999999;
+    const pinB = digitsB ? parseInt(digitsB, 10) : 999999;
+    if (pinA !== pinB) return pinA - pinB;
+    return (a.full_name || '').localeCompare(b.full_name || '');
+  });
+};
+
 export default function StaffPage() {
   const { t, language } = useLanguage();
   const { role } = useAuth();
@@ -62,7 +75,7 @@ export default function StaffPage() {
           if (Array.isArray(parsed)) {
             // Strictly exclude master admin with pin 999 from regular staff list
             const cleaned = parsed.filter((p: any) => String(p.biometric_pin) !== '999' && !p.is_master_admin && p.id !== 'emp-master');
-            return cleaned;
+            return sortStaffByPin(cleaned);
           }
         } catch (e) {}
       }
@@ -150,7 +163,7 @@ export default function StaffPage() {
         .then(d => {
           if (d.success) {
             if (Array.isArray(d.staff) && d.staff.length > 0) {
-              const clean = d.staff.filter((p: any) => String(p.biometric_pin) !== '999' && !p.is_master_admin && p.id !== 'emp-master');
+              const clean = sortStaffByPin(d.staff.filter((p: any) => String(p.biometric_pin) !== '999' && !p.is_master_admin && p.id !== 'emp-master'));
               setEmployees(clean);
               if (typeof window !== 'undefined') {
                 localStorage.setItem('goinfi_staff_list', JSON.stringify(clean));
@@ -570,14 +583,16 @@ export default function StaffPage() {
     reader.readAsDataURL(file);
   };
 
-  const filteredEmployees = employees.filter((emp) => {
-    const matchesSearch = 
-      emp.full_name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      emp.email.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      emp.biometric_pin.includes(searchQuery);
-    const matchesDept = selectedDept === 'ALL' || emp.department_name === selectedDept;
-    return matchesSearch && matchesDept;
-  });
+  const filteredEmployees = sortStaffByPin(
+    employees.filter((emp) => {
+      const matchesSearch = 
+        emp.full_name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        emp.email.toLowerCase().includes(searchQuery.toLowerCase()) ||
+        emp.biometric_pin.includes(searchQuery);
+      const matchesDept = selectedDept === 'ALL' || emp.department_name === selectedDept;
+      return matchesSearch && matchesDept;
+    })
+  );
 
   const handleCreateStaff = async (e: React.FormEvent) => {
     e.preventDefault();
