@@ -23,9 +23,10 @@ export async function POST(req: NextRequest) {
     const syncTime = new Date().toISOString();
     const deviceIp = device_ip || '10.1.2.216';
 
-    // Strictly validate and filter punch logs: reject binary noise, garbled PINs, or corrupted pre-2024 timestamps
+    // Strictly validate and filter punch logs: reject binary noise, garbled PINs, test pins (1, 2, 999), or corrupted pre-2024 timestamps
     const validLogs = logs.filter(log => {
       const pin = String(log.user_id || log.biometric_pin || '').trim();
+      if (pin === '1' || pin === '2' || pin === '999') return false;
       const isNumeric = /^\d+$/.test(pin) && parseInt(pin, 10) > 0 && parseInt(pin, 10) < 100000;
       const punchYear = new Date(log.punch_time).getFullYear();
       const isValidDate = !isNaN(punchYear) && punchYear >= 2024 && punchYear <= 2035;
@@ -78,9 +79,12 @@ export async function GET(req: NextRequest) {
     const limit = limitParam ? parseInt(limitParam, 10) : 2500;
 
     const current = await loadPunches();
-    let sortedLogs = [...current.logs].sort((a, b) => 
-      (b.punch_time || '').localeCompare(a.punch_time || '')
-    );
+    let sortedLogs = [...current.logs]
+      .filter((l: any) => {
+        const lPin = String(l.user_id || l.biometric_pin || '').trim();
+        return lPin !== '1' && lPin !== '2' && lPin !== '999';
+      })
+      .sort((a, b) => (b.punch_time || '').localeCompare(a.punch_time || ''));
 
     if (pin) {
       // If PIN is requested (e.g. from mobile Staff Portal App), filter across ALL cached logs for this employee
