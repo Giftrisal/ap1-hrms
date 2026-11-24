@@ -23,8 +23,17 @@ export async function POST(req: NextRequest) {
     const syncTime = new Date().toISOString();
     const deviceIp = device_ip || '10.1.2.216';
 
+    // Strictly validate and filter punch logs: reject binary noise, garbled PINs, or corrupted pre-2024 timestamps
+    const validLogs = logs.filter(log => {
+      const pin = String(log.user_id || log.biometric_pin || '').trim();
+      const isNumeric = /^\d+$/.test(pin) && parseInt(pin, 10) > 0 && parseInt(pin, 10) < 100000;
+      const punchYear = new Date(log.punch_time).getFullYear();
+      const isValidDate = !isNaN(punchYear) && punchYear >= 2024 && punchYear <= 2035;
+      return isNumeric && isValidDate;
+    });
+
     // Process and enrich punch logs (Pure In / Out system)
-    const processed = logs.map(log => {
+    const processed = validLogs.map(log => {
       return {
         ...log,
         processed_at: syncTime,

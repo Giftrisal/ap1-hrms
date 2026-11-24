@@ -280,7 +280,7 @@ export default function AttendancePage() {
         try {
           const parsed = JSON.parse(saved);
           if (Array.isArray(parsed)) {
-            // Auto-correct & strictly purge corrupted cross-day pairing records
+            // Auto-correct & strictly purge corrupted cross-day pairing records and garbled non-numeric noise
             const cleaned = parsed.filter((r: any) => {
               const d = extractDateStr(r.date);
               const inD = extractDateStr(r.in_time);
@@ -289,6 +289,11 @@ export default function AttendancePage() {
               // Strictly remove any record where in_time or out_time belongs to a different date
               if (inD && d && inD !== d) return false;
               if (outD && d && outD !== d) return false;
+              // Strictly remove non-numeric or pre-2024 garbage records
+              const p = String(r.employee_pin || '').trim();
+              if (p && !/^\d+$/.test(p)) return false;
+              const rYear = new Date(r.date || r.in_time || '').getFullYear();
+              if (!isNaN(rYear) && rYear < 2024) return false;
               return true;
             });
             try {
@@ -612,6 +617,11 @@ export default function AttendancePage() {
           for (const log of chronLogs) {
             const pin = String(log.user_id || log.biometric_pin || '').trim();
             if (!pin || pin === '999') continue;
+
+            // Reject any garbled non-numeric noise or pre-2024 corrupted timestamps
+            if (!/^\d+$/.test(pin)) continue;
+            const punchYear = new Date(log.punch_time).getFullYear();
+            if (isNaN(punchYear) || punchYear < 2024) continue;
 
             const matchedEmp = currentStaff.find(
               (s: any) => String(s.biometric_pin) === pin || String(s.id) === pin || String(s.id) === `emp-${pin}`
