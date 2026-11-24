@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import Link from 'next/link';
 import { initialEmployees, generateTodayAttendance, initialAssets, initialFieldDutyRequests } from '@/lib/mock-data';
 import { Employee, CompanyAsset, LeaveRequest, FieldDutyRequest, DailyAttendance, PayrollRecord, UserRole } from '@/lib/types';
@@ -1147,196 +1147,247 @@ export default function StaffPortalPage() {
   const [myDailyAttendance, setMyDailyAttendance] = useState<StaffDailyDuty[]>([]);
   const [attendanceViewMode, setAttendanceViewMode] = useState<'daily' | 'raw'>('daily');
   const [attendanceLoading, setAttendanceLoading] = useState(false);
+  const [lastAttendanceSync, setLastAttendanceSync] = useState<string>('');
 
-  // Poll /api/biometric/sync for real-time punches of this logged-in staff member
-  useEffect(() => {
-    if (!activeEmployee) return;
+  // Fetch real-time punches of this logged-in staff member from /api/biometric/sync
+  const fetchBiometricAttendance = useCallback(async (isManual = false) => {
+    if (!activeEmployee && !activePin) return;
+    const pin = String(activeEmployee?.biometric_pin || activePin || '').trim();
+    if (!pin) return;
 
-    const fetchBiometricAttendance = async () => {
-      try {
-        setAttendanceLoading(true);
-        const res = await fetch(`/api/biometric/sync?t=${Date.now()}`, { cache: 'no-store' });
-        if (!res.ok) return;
-        const data = await res.json();
+    try {
+      setAttendanceLoading(true);
+      // Query /api/biometric/sync passing specific PIN so server returns all historic logs for this employee
+      const res = await fetch(`/api/biometric/sync?pin=${encodeURIComponent(pin)}&t=${Date.now()}`, { cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
 
-        if (Array.isArray(data.recent_logs)) {
-          const pin = String(activeEmployee.biometric_pin || '').trim();
+      if (Array.isArray(data.recent_logs)) {
+        // Filter logs belonging to this employee (with support for pin 1/100 alias)
+        const myLogs = data.recent_logs.filter((l: any) => {
+          const lPin = String(l.user_id || l.biometric_pin || '').trim();
+          return lPin === pin || (pin === '100' && lPin === '1') || (pin === '1' && lPin === '100');
+        }).sort((a: any, b: any) => (b.punch_time || '').localeCompare(a.punch_time || ''));
 
-          // Filter logs belonging to this employee (with support for pin 1/100 alias)
-          const myLogs = data.recent_logs.filter((l: any) => {
-            const lPin = String(l.user_id || l.biometric_pin || '').trim();
-            return lPin === pin || (pin === '100' && lPin === '1') || (pin === '1' && lPin === '100');
-          }).sort((a: any, b: any) => (b.punch_time || '').localeCompare(a.punch_time || ''));
+        setMyRecentPunches(myLogs.slice(0, 100));
 
-          setMyRecentPunches(myLogs.slice(0, 50));
+        // Strict Local Nepal Date YYYY-MM-DD (DO NOT use UTC toISOString which shifts date in early morning/night)
+        const now = new Date();
+        const y = now.getFullYear();
+        const m = String(now.getMonth() + 1).padStart(2, '0');
+        const d = String(now.getDate()).padStart(2, '0');
+        const todayStr = `${y}-${m}-${d}`;
 
-          // Today's date in YYYY-MM-DD
-          const todayStr = new Date().toISOString().split('T')[0];
-
-          const formatTime = (timeStr?: string | null) => {
-            if (!timeStr) return '-- : --';
-            try {
-              const d = new Date(timeStr);
-              return d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
-            } catch {
-              return timeStr;
-            }
-          };
-
-          // Group all logs by date YYYY-MM-DD
-          const logsByDate = new Map<string, any[]>();
-          myLogs.forEach((l: any) => {
-            const rawTime = l.punch_time || '';
-            const punchDate = rawTime.includes('T') ? rawTime.split('T')[0] : rawTime.split(' ')[0];
-            if (!punchDate) return;
-            if (!logsByDate.has(punchDate)) {
-              logsByDate.set(punchDate, []);
-            }
-            logsByDate.get(punchDate)!.push(l);
-          });
-
-          // Also merge any saved attendance records from primary system for this pin
+        const formatTime = (timeStr?: string | null) => {
+          if (!timeStr) return '-- : --';
           try {
-            const savedAtt = typeof window !== 'undefined' ? localStorage.getItem('goinfi_attendance_records') : null;
-            if (savedAtt) {
-              const parsedAtt = JSON.parse(savedAtt);
-              if (Array.isArray(parsedAtt)) {
-                parsedAtt.forEach((rec: any) => {
-                  const recPin = String(rec.employee_pin || '').trim();
-                  if (recPin === pin || (pin === '100' && recPin === '1') || (pin === '1' && recPin === '100')) {
-                    const rDate = rec.date ? rec.date.split('T')[0].split(' ')[0] : '';
-                    if (rDate && !logsByDate.has(rDate) && (rec.in_time || rec.out_time)) {
-                      const dummyLogs: any[] = [];
-                      if (rec.in_time) dummyLogs.push({ punch_time: rec.in_time, punch_type: 'Check-In' });
-                      if (rec.out_time) dummyLogs.push({ punch_time: rec.out_time, punch_type: 'Check-Out' });
-                      if (dummyLogs.length > 0) logsByDate.set(rDate, dummyLogs);
-                    }
+            const normalized = String(timeStr).trim().replace(' ', 'T');
+            const parts = normalized.includes('T') ? normalized.split('T')[1].split(':') : normalized.split(':');
+            if (parts.length >= 2) {
+              let hours = parseInt(parts[0], 10);
+              const mins = parts[1];
+              const ampm = hours >= 12 ? 'PM' : 'AM';
+              hours = hours % 12;
+              if (hours === 0) hours = 12;
+              return `${String(hours).padStart(2, '0')}:${mins} ${ampm}`;
+            }
+            const dateObj = new Date(normalized);
+            if (!isNaN(dateObj.getTime())) {
+              return dateObj.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
+            }
+            return timeStr;
+          } catch {
+            return timeStr;
+          }
+        };
+
+        // Group all logs by date YYYY-MM-DD
+        const logsByDate = new Map<string, any[]>();
+        myLogs.forEach((l: any) => {
+          const rawTime = String(l.punch_time || '').trim();
+          const punchDate = rawTime.includes('T') ? rawTime.split('T')[0] : rawTime.split(' ')[0];
+          if (!punchDate || punchDate.length < 10) return;
+          const cleanDate = punchDate.slice(0, 10);
+          if (!logsByDate.has(cleanDate)) {
+            logsByDate.set(cleanDate, []);
+          }
+          logsByDate.get(cleanDate)!.push(l);
+        });
+
+        // Also merge any saved attendance records from primary system for this pin
+        try {
+          const savedAtt = typeof window !== 'undefined' ? localStorage.getItem('goinfi_attendance_records') : null;
+          if (savedAtt) {
+            const parsedAtt = JSON.parse(savedAtt);
+            if (Array.isArray(parsedAtt)) {
+              parsedAtt.forEach((rec: any) => {
+                const recPin = String(rec.employee_pin || '').trim();
+                if (recPin === pin || (pin === '100' && recPin === '1') || (pin === '1' && recPin === '100')) {
+                  const rDate = rec.date ? rec.date.split('T')[0].split(' ')[0] : '';
+                  if (rDate && !logsByDate.has(rDate) && (rec.in_time || rec.out_time)) {
+                    const dummyLogs: any[] = [];
+                    if (rec.in_time) dummyLogs.push({ punch_time: rec.in_time, punch_type: 'Check-In' });
+                    if (rec.out_time) dummyLogs.push({ punch_time: rec.out_time, punch_type: 'Check-Out' });
+                    if (dummyLogs.length > 0) logsByDate.set(rDate, dummyLogs);
                   }
-                });
+                }
+              });
+            }
+          }
+        } catch {}
+
+        const dailyList: StaffDailyDuty[] = [];
+        const sortedDates = Array.from(logsByDate.keys()).sort((a, b) => b.localeCompare(a));
+
+        sortedDates.forEach(dateStr => {
+          const dayLogs = logsByDate.get(dateStr)!.sort((a, b) => (a.punch_time || '').localeCompare(b.punch_time || ''));
+          const isToday = dateStr === todayStr;
+
+          const firstIn = dayLogs[0].punch_time;
+          let lastOut = dayLogs.length > 1 ? dayLogs[dayLogs.length - 1].punch_time : null;
+
+          // Double scan protection: if punches are within 15 minutes on today's date, treat as duplicate arrival scan
+          if (lastOut && lastOut !== firstIn && isToday) {
+            const diffMs = new Date(lastOut.replace(' ', 'T')).getTime() - new Date(firstIn.replace(' ', 'T')).getTime();
+            if (diffMs < 15 * 60 * 1000) {
+              lastOut = null; // Still in office upon arrival
+            }
+          }
+
+          let inTimeStr = formatTime(firstIn);
+          let outTimeStr: string | null = null;
+          let totalDutyHours = 0;
+          let totalDutyFormatted = '--';
+          let status: 'DUTY_MET' | 'DUTY_SHORT' | 'IN_OFFICE' | 'HALF_DAY' | 'ABSENT' | 'UPCOMING' = 'DUTY_SHORT';
+          let dutyMet = false;
+          let shortfallHours = 8;
+
+          if (lastOut && lastOut !== firstIn) {
+            outTimeStr = formatTime(lastOut);
+            const diffMs = new Date(lastOut.replace(' ', 'T')).getTime() - new Date(firstIn.replace(' ', 'T')).getTime();
+            if (diffMs > 0) {
+              totalDutyHours = Math.round((diffMs / (1000 * 60 * 60)) * 10) / 10;
+              const hours = Math.floor(diffMs / (1000 * 60 * 60));
+              const mins = Math.floor((diffMs % (1000 * 60 * 60)) / (1000 * 60));
+              totalDutyFormatted = `${hours}h ${mins}m (${totalDutyHours} hrs)`;
+              if (totalDutyHours >= 8) {
+                status = 'DUTY_MET';
+                dutyMet = true;
+                shortfallHours = 0;
+              } else {
+                status = 'DUTY_SHORT';
+                dutyMet = false;
+                shortfallHours = Math.round((8 - totalDutyHours) * 10) / 10;
               }
             }
+          } else if (isToday) {
+            status = 'IN_OFFICE';
+            const diffMs = Date.now() - new Date(firstIn.replace(' ', 'T')).getTime();
+            if (diffMs > 0) {
+              const hours = Math.floor(diffMs / (1000 * 60 * 60));
+              const mins = Math.floor((diffMs % (1000 * 60 * 60)) / (1000 * 60));
+              totalDutyFormatted = `${hours}h ${mins}m (चालु/In Office)`;
+            }
+          } else {
+            totalDutyFormatted = 'Single Punch';
+            status = 'DUTY_SHORT';
+          }
+
+          // Nepali date and day of week
+          let nepaliDateStr = '';
+          let dayOfWeekEn = '';
+          let dayOfWeekNp = '';
+          try {
+            const dObj = new Date(dateStr + 'T00:00:00');
+            nepaliDateStr = getNepaliDate(dObj).formattedNp;
+            const daysEn = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+            const daysNp = ['आइतबार', 'सोमबार', 'मंगलबार', 'बुधबार', 'बिहीबार', 'शुक्रबार', 'शनिबार'];
+            dayOfWeekEn = daysEn[dObj.getDay()];
+            dayOfWeekNp = daysNp[dObj.getDay()];
           } catch {}
 
-          const dailyList: StaffDailyDuty[] = [];
-          const sortedDates = Array.from(logsByDate.keys()).sort((a, b) => b.localeCompare(a));
+          const item: StaffDailyDuty = {
+            date: dateStr,
+            nepaliDate: nepaliDateStr,
+            dayOfWeek: dayOfWeekEn,
+            dayOfWeekNepali: dayOfWeekNp,
+            inTime: inTimeStr,
+            rawInTime: firstIn,
+            outTime: outTimeStr,
+            rawOutTime: lastOut,
+            totalDutyHours,
+            totalDutyFormatted,
+            status,
+            isToday,
+            dutyMet,
+            shortfallHours,
+            punchesCount: dayLogs.length
+          };
 
-          sortedDates.forEach(dateStr => {
-            const dayLogs = logsByDate.get(dateStr)!.sort((a, b) => (a.punch_time || '').localeCompare(b.punch_time || ''));
-            const isToday = dateStr === todayStr;
+          dailyList.push(item);
+        });
 
-            const firstIn = dayLogs[0].punch_time;
-            const lastOut = dayLogs.length > 1 ? dayLogs[dayLogs.length - 1].punch_time : null;
+        setMyDailyAttendance(dailyList);
+        setLastAttendanceSync(new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true }));
 
-            let inTimeStr = formatTime(firstIn);
-            let outTimeStr: string | null = null;
-            let totalDutyHours = 0;
-            let totalDutyFormatted = '--';
-            let status: 'DUTY_MET' | 'DUTY_SHORT' | 'IN_OFFICE' | 'HALF_DAY' | 'ABSENT' | 'UPCOMING' = 'DUTY_SHORT';
-            let dutyMet = false;
-            let shortfallHours = 8;
+        const todayEntry = dailyList.find(d => d.isToday || d.date === todayStr);
 
-            if (lastOut && lastOut !== firstIn) {
-              outTimeStr = formatTime(lastOut);
-              const diffMs = new Date(lastOut).getTime() - new Date(firstIn).getTime();
-              if (diffMs > 0) {
-                totalDutyHours = Math.round((diffMs / (1000 * 60 * 60)) * 10) / 10;
-                const hours = Math.floor(diffMs / (1000 * 60 * 60));
-                const mins = Math.floor((diffMs % (1000 * 60 * 60)) / (1000 * 60));
-                totalDutyFormatted = `${hours}h ${mins}m (${totalDutyHours} hrs)`;
-                if (totalDutyHours >= 8) {
-                  status = 'DUTY_MET';
-                  dutyMet = true;
-                  shortfallHours = 0;
-                } else {
-                  status = 'DUTY_SHORT';
-                  dutyMet = false;
-                  shortfallHours = Math.round((8 - totalDutyHours) * 10) / 10;
-                }
-              }
-            } else if (isToday) {
-              status = 'IN_OFFICE';
-              const diffMs = Date.now() - new Date(firstIn).getTime();
-              if (diffMs > 0) {
-                const hours = Math.floor(diffMs / (1000 * 60 * 60));
-                const mins = Math.floor((diffMs % (1000 * 60 * 60)) / (1000 * 60));
-                totalDutyFormatted = `${hours}h ${mins}m (चालु/In Office)`;
-              }
-            } else {
-              totalDutyFormatted = 'Single Punch';
-              status = 'DUTY_SHORT';
-            }
-
-            // Nepali date and day of week
-            let nepaliDateStr = '';
-            let dayOfWeekEn = '';
-            let dayOfWeekNp = '';
-            try {
-              const dObj = new Date(dateStr + 'T00:00:00');
-              nepaliDateStr = getNepaliDate(dObj).formattedNp;
-              const daysEn = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-              const daysNp = ['आइतबार', 'सोमबार', 'मंगलबार', 'बुधबार', 'बिहीबार', 'शुक्रबार', 'शनिबार'];
-              dayOfWeekEn = daysEn[dObj.getDay()];
-              dayOfWeekNp = daysNp[dObj.getDay()];
-            } catch {}
-
-            const item: StaffDailyDuty = {
-              date: dateStr,
-              nepaliDate: nepaliDateStr,
-              dayOfWeek: dayOfWeekEn,
-              dayOfWeekNepali: dayOfWeekNp,
-              inTime: inTimeStr,
-              rawInTime: firstIn,
-              outTime: outTimeStr,
-              rawOutTime: lastOut,
-              totalDutyHours,
-              totalDutyFormatted,
-              status,
-              isToday,
-              dutyMet,
-              shortfallHours,
-              punchesCount: dayLogs.length
-            };
-
-            dailyList.push(item);
+        if (todayEntry) {
+          setTodayPunch({
+            hasPunched: true,
+            inTime: todayEntry.inTime,
+            outTime: todayEntry.outTime,
+            status: todayEntry.status === 'DUTY_MET' ? 'DUTY_MET' : todayEntry.outTime ? 'DUTY_SHORT' : 'IN_OFFICE',
+            shift: 'AP1 Shift (Broadcasting / Operations)',
+            totalPunchesToday: todayEntry.punchesCount,
+            totalDutyFormatted: todayEntry.totalDutyFormatted
           });
-
-          setMyDailyAttendance(dailyList);
-
-          const todayEntry = dailyList.find(d => d.isToday);
-
-          if (todayEntry) {
-            setTodayPunch({
-              hasPunched: true,
-              inTime: todayEntry.inTime,
-              outTime: todayEntry.outTime,
-              status: todayEntry.status === 'DUTY_MET' ? 'DUTY_MET' : todayEntry.outTime ? 'DUTY_SHORT' : 'IN_OFFICE',
-              shift: 'AP1 Shift (Broadcasting / Operations)',
-              totalPunchesToday: todayEntry.punchesCount,
-              totalDutyFormatted: todayEntry.totalDutyFormatted
-            });
-          } else {
-            setTodayPunch({
-              hasPunched: false,
-              inTime: null,
-              outTime: null,
-              status: 'NOT_PUNCHED',
-              shift: 'AP1 Shift (Broadcasting / Operations)',
-              totalPunchesToday: 0,
-              totalDutyFormatted: '--'
-            });
-          }
+        } else {
+          setTodayPunch({
+            hasPunched: false,
+            inTime: null,
+            outTime: null,
+            status: 'NOT_PUNCHED',
+            shift: 'AP1 Shift (Broadcasting / Operations)',
+            totalPunchesToday: 0,
+            totalDutyFormatted: '--'
+          });
         }
-      } catch (err) {
-        console.error('Error fetching biometric punches:', err);
-      } finally {
-        setAttendanceLoading(false);
       }
-    };
+    } catch (err) {
+      console.error('Error fetching biometric punches:', err);
+    } finally {
+      setAttendanceLoading(false);
+    }
+  }, [activeEmployee, activePin]);
+
+  // Real-time polling & Foreground/Focus Wakeup Sync
+  useEffect(() => {
+    if (!activeEmployee && !activePin) return;
 
     fetchBiometricAttendance();
-    const interval = setInterval(fetchBiometricAttendance, 30000);
-    return () => clearInterval(interval);
-  }, [activeEmployee]);
+    const interval = setInterval(() => {
+      fetchBiometricAttendance();
+    }, 15000); // Fast 15s sync
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        fetchBiometricAttendance(true);
+      }
+    };
+    const handleFocus = () => {
+      fetchBiometricAttendance(true);
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('focus', handleFocus);
+
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('focus', handleFocus);
+    };
+  }, [fetchBiometricAttendance, activeEmployee, activePin]);
 
   // Nepali Calendar (Bikram Sambat) Monthly Duty State
   const todayBs = useMemo(() => getNepaliDate(new Date()), []);
@@ -3108,9 +3159,21 @@ export default function StaffPortalPage() {
                   <Clock className="w-3.5 h-3.5 text-purple-400" />
                   <span>Today&apos;s Biometric Attendance</span>
                 </span>
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span> UDP 4370 Live
-                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => fetchBiometricAttendance(true)}
+                    disabled={attendanceLoading}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[10px] font-bold bg-slate-950 hover:bg-slate-800 text-purple-300 border border-purple-500/30 transition-all active:scale-95 disabled:opacity-50 cursor-pointer shadow-sm"
+                    title="हाजिरी ताजा गर्नुहोस् (Refresh Attendance)"
+                  >
+                    <RefreshCw className={`w-3 h-3 text-purple-400 ${attendanceLoading ? 'animate-spin' : ''}`} />
+                    <span>ताजा गर्नुहोस्</span>
+                  </button>
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span> UDP 4370 Live
+                  </span>
+                </div>
               </div>
 
               <div className="grid grid-cols-3 gap-2 pt-1">
@@ -3438,6 +3501,16 @@ export default function StaffPortalPage() {
                       </p>
                     </div>
                     <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => fetchBiometricAttendance(true)}
+                        disabled={attendanceLoading}
+                        className="px-2.5 py-1 bg-slate-950 hover:bg-slate-800 rounded-xl border border-purple-500/30 text-[10px] font-bold text-purple-300 transition-colors flex items-center gap-1 cursor-pointer shadow-sm disabled:opacity-50"
+                        title="हाजिरी ताजा गर्नुहोस् (Refresh)"
+                      >
+                        <RefreshCw className={`w-3 h-3 text-purple-400 ${attendanceLoading ? 'animate-spin' : ''}`} />
+                        <span>ताजा गर्नुहोस्</span>
+                      </button>
                       <button
                         type="button"
                         onClick={() => setDutySortAsc(prev => !prev)}

@@ -61,24 +61,43 @@ export async function POST(req: NextRequest) {
   }
 }
 
-export async function GET() {
-  const current = await loadPunches();
-  const sortedLogs = [...current.logs].sort((a, b) => 
-    (b.punch_time || '').localeCompare(a.punch_time || '')
-  );
+export async function GET(req: NextRequest) {
+  try {
+    const url = new URL(req.url);
+    const pin = url.searchParams.get('pin')?.trim();
+    const limitParam = url.searchParams.get('limit');
+    const limit = limitParam ? parseInt(limitParam, 10) : 2500;
 
-  return NextResponse.json({
-    status: 'online',
-    last_sync: current.lastSyncTime || new Date().toISOString(),
-    device_ip: current.lastDeviceIp || '10.1.2.216',
-    port: 4370,
-    cached_logs_count: current.logs.length,
-    recent_logs: sortedLogs.slice(0, 500)
-  }, {
-    headers: {
-      'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0'
+    const current = await loadPunches();
+    let sortedLogs = [...current.logs].sort((a, b) => 
+      (b.punch_time || '').localeCompare(a.punch_time || '')
+    );
+
+    if (pin) {
+      // If PIN is requested (e.g. from mobile Staff Portal App), filter across ALL cached logs for this employee
+      sortedLogs = sortedLogs.filter((l: any) => {
+        const lPin = String(l.user_id || l.biometric_pin || '').trim();
+        return lPin === pin || (pin === '100' && lPin === '1') || (pin === '1' && lPin === '100');
+      });
     }
-  });
+
+    return NextResponse.json({
+      status: 'online',
+      last_sync: current.lastSyncTime || new Date().toISOString(),
+      device_ip: current.lastDeviceIp || '192.168.2.147',
+      port: 4370,
+      cached_logs_count: current.logs.length,
+      filtered_logs_count: sortedLogs.length,
+      recent_logs: sortedLogs.slice(0, pin ? 3000 : Math.min(limit, 3000))
+    }, {
+      headers: {
+        'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0'
+      }
+    });
+  } catch (error) {
+    console.error('Biometric GET API Error:', error);
+    return NextResponse.json({ error: 'Failed to retrieve logs' }, { status: 500 });
+  }
 }
 
 export async function DELETE(req: NextRequest) {
