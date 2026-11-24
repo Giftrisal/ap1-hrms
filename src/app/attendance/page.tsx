@@ -289,9 +289,9 @@ export default function AttendancePage() {
               // Strictly remove any record where in_time or out_time belongs to a different date
               if (inD && d && inD !== d) return false;
               if (outD && d && outD !== d) return false;
-              // Strictly remove non-numeric or pre-2024 garbage records
+              // Strictly remove non-numeric or pre-2024 garbage records, and factory test PINs (1, 2, 999)
               const p = String(r.employee_pin || '').trim();
-              if (p && !/^\d+$/.test(p)) return false;
+              if (p && (!/^\d+$/.test(p) || p === '1' || p === '2' || p === '999')) return false;
               const rYear = new Date(r.date || r.in_time || '').getFullYear();
               if (!isNaN(rYear) && rYear < 2024) return false;
               return true;
@@ -616,7 +616,8 @@ export default function AttendancePage() {
 
           for (const log of chronLogs) {
             const pin = String(log.user_id || log.biometric_pin || '').trim();
-            if (!pin || pin === '999') continue;
+            // Ignore factory test punches (1, 2, 999) and invalid empty pins
+            if (!pin || pin === '999' || pin === '1' || pin === '2') continue;
 
             // Reject any garbled non-numeric noise or pre-2024 corrupted timestamps
             if (!/^\d+$/.test(pin)) continue;
