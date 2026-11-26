@@ -1237,11 +1237,49 @@ export default function StaffPortalPage() {
                 const recPin = String(rec.employee_pin || '').trim();
                 if (recPin === pin || (pin === '100' && recPin === '1') || (pin === '1' && recPin === '100')) {
                   const rDate = rec.date ? rec.date.split('T')[0].split(' ')[0] : '';
-                  if (rDate && !logsByDate.has(rDate) && (rec.in_time || rec.out_time)) {
-                    const dummyLogs: any[] = [];
-                    if (rec.in_time) dummyLogs.push({ punch_time: rec.in_time, punch_type: 'Check-In' });
-                    if (rec.out_time) dummyLogs.push({ punch_time: rec.out_time, punch_type: 'Check-Out' });
-                    if (dummyLogs.length > 0) logsByDate.set(rDate, dummyLogs);
+                  if (rDate) {
+                    if (!logsByDate.has(rDate)) logsByDate.set(rDate, []);
+                    const list = logsByDate.get(rDate)!;
+                    if (rec.in_time && !list.some(x => x.punch_time === rec.in_time)) {
+                      list.push({ punch_time: rec.in_time, punch_type: 'Check-In' });
+                    }
+                    if (rec.out_time && !list.some(x => x.punch_time === rec.out_time)) {
+                      list.push({ punch_time: rec.out_time, punch_type: 'Check-Out' });
+                    }
+                  }
+                }
+              });
+            }
+          }
+        } catch {}
+
+        // ALSO merge any Field Duties for this employee (start_time as Check-In, end_time as Check-Out)
+        try {
+          const savedDuties = typeof window !== 'undefined' ? localStorage.getItem('goinfi_field_duties') : null;
+          if (savedDuties && activeEmployee) {
+            const parsedDuties = JSON.parse(savedDuties);
+            if (Array.isArray(parsedDuties)) {
+              parsedDuties.forEach((d: any) => {
+                const isMyDuty = d.employee_id === activeEmployee.id || 
+                                 d.employee_name === activeEmployee.full_name || 
+                                 (pin && String(pin) === '100' && (d.employee_id === 'emp-master' || d.employee_name === 'Gift Risal'));
+                if (isMyDuty) {
+                  const dDate = d.start_date ? d.start_date.split('T')[0].split(' ')[0] : '';
+                  if (dDate) {
+                    if (!logsByDate.has(dDate)) logsByDate.set(dDate, []);
+                    const list = logsByDate.get(dDate)!;
+                    if (d.start_time) {
+                      const startIso = d.start_time.includes('T') ? d.start_time : `${dDate}T${d.start_time.length === 5 ? d.start_time + ':00' : d.start_time}`;
+                      if (!list.some(x => x.punch_time === startIso)) {
+                        list.push({ punch_time: startIso, punch_type: 'Check-In', source: 'field_duty' });
+                      }
+                    }
+                    if (d.end_time) {
+                      const endIso = d.end_time.includes('T') ? d.end_time : `${dDate}T${d.end_time.length === 5 ? d.end_time + ':00' : d.end_time}`;
+                      if (!list.some(x => x.punch_time === endIso)) {
+                        list.push({ punch_time: endIso, punch_type: 'Check-Out', source: 'field_duty' });
+                      }
+                    }
                   }
                 }
               });
@@ -1373,6 +1411,92 @@ export default function StaffPortalPage() {
       setAttendanceLoading(false);
     }
   }, [activeEmployee, activePin]);
+
+  // Handle 1-Click Mobile App Check-In / Check-Out
+  const handleMobilePunch = async (punchType: 'Check-In' | 'Check-Out') => {
+    if (!activeEmployee) return;
+    const now = new Date();
+    const hours = String(now.getHours()).padStart(2, '0');
+    const minutes = String(now.getMinutes()).padStart(2, '0');
+    const seconds = String(now.getSeconds()).padStart(2, '0');
+    const todayStr = getLocalDateStr();
+    const punchIso = `${todayStr}T${hours}:${minutes}:${seconds}`;
+    const pin = String(activeEmployee.biometric_pin || '').trim();
+
+    // 1. Update localStorage goinfi_attendance_records
+    try {
+      const savedAtt = typeof window !== 'undefined' ? localStorage.getItem('goinfi_attendance_records') : null;
+      let attList: DailyAttendance[] = savedAtt ? JSON.parse(savedAtt) : [];
+      const existingIdx = attList.findIndex(r => String(r.employee_pin).trim() === pin && (extractDateStr(r.date) === todayStr || extractDateStr(r.in_time) === todayStr));
+
+      if (existingIdx !== -1) {
+        const existing = attList[existingIdx];
+        if (punchType === 'Check-In' && !existing.in_time) {
+          attList[existingIdx] = { ...existing, in_time: punchIso, remarks: 'Mobile App Punch' };
+        } else if (punchType === 'Check-Out') {
+          const inT = existing.in_time;
+          let workedHours = 0;
+          if (inT) {
+            const diffMs = new Date(punchIso).getTime() - new Date(inT).getTime();
+            if (diffMs > 0) workedHours = Math.round((diffMs / (1000 * 60 * 60)) * 10) / 10;
+          }
+          attList[existingIdx] = {
+            ...existing,
+            out_time: punchIso,
+            worked_hours: workedHours > 0 ? workedHours : existing.worked_hours,
+            remarks: 'Mobile App Punch'
+          };
+        }
+      } else {
+        const newRec: DailyAttendance = {
+          id: `mob-${pin}-${todayStr}-${Date.now()}`,
+          employee_id: activeEmployee.id,
+          employee_name: activeEmployee.full_name,
+          employee_pin: pin,
+          department_name: activeEmployee.department_name,
+          designation: activeEmployee.designation,
+          date: todayStr,
+          in_time: punchIso,
+          out_time: punchType === 'Check-Out' ? punchIso : undefined,
+          status: 'PRESENT',
+          late_minutes: 0,
+          early_exit_minutes: 0,
+          overtime_minutes: 0,
+          worked_hours: 0,
+          source: 'mobile',
+          remarks: 'Mobile App Punch'
+        };
+        attList.unshift(newRec);
+      }
+      localStorage.setItem('goinfi_attendance_records', JSON.stringify(attList));
+    } catch (e) {}
+
+    // 2. Also push to /api/biometric/sync so it syncs across all devices!
+    try {
+      await fetch('/api/biometric/sync', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-biometric-secret': 'goinfi_secure_zk_secret_2026'
+        },
+        body: JSON.stringify({
+          logs: [{
+            user_id: pin,
+            biometric_pin: pin,
+            employee_name: activeEmployee.full_name,
+            punch_time: punchIso,
+            punch_type: punchType,
+            verify_type: 1,
+            device_ip: 'Mobile-Portal'
+          }],
+          device_ip: 'Mobile-Portal'
+        })
+      });
+    } catch (e) {}
+
+    // 3. Immediately refresh
+    fetchBiometricAttendance(true);
+  };
 
   // Real-time polling & Foreground/Focus Wakeup Sync
   useEffect(() => {
@@ -3287,6 +3411,34 @@ export default function StaffPortalPage() {
                     {todayPunch.outTime ? 'Duty Done' : todayPunch.hasPunched ? '⏳ In Progress' : '--'}
                   </span>
                 </div>
+              </div>
+
+              {/* One-Click Mobile Punch Action */}
+              <div className="pt-1.5 border-t border-slate-800/80">
+                {!todayPunch.hasPunched ? (
+                  <button
+                    type="button"
+                    onClick={() => handleMobilePunch('Check-In')}
+                    className="w-full py-2.5 px-3 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-md active:scale-95 transition-all cursor-pointer"
+                  >
+                    <Smartphone className="w-4 h-4 text-emerald-200" />
+                    <span>🟢 Mobile Check-In (आगमन हाजिरी गर्नुहोस्)</span>
+                  </button>
+                ) : !todayPunch.outTime ? (
+                  <button
+                    type="button"
+                    onClick={() => handleMobilePunch('Check-Out')}
+                    className="w-full py-2.5 px-3 rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-md active:scale-95 transition-all cursor-pointer"
+                  >
+                    <LogOut className="w-4 h-4 text-blue-200" />
+                    <span>🔴 Mobile Check-Out (प्रस्थान हाजिरी गर्नुहोस्)</span>
+                  </button>
+                ) : (
+                  <div className="w-full py-2 px-3 rounded-xl bg-slate-950/80 border border-slate-800 text-center text-[11px] text-emerald-400 font-semibold flex items-center justify-center gap-1.5">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>आजको आगमन र प्रस्थान दुवै सम्पन्न भइसक्यो (Duty Complete)</span>
+                  </div>
+                )}
               </div>
 
               <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between text-[11px] text-slate-400">
