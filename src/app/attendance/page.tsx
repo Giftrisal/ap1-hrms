@@ -4,7 +4,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import DashboardShell from '@/components/layout/DashboardShell';
 import { useLanguage } from '@/lib/i18n/context';
 import { useAuth } from '@/lib/auth/auth-context';
-import { DailyAttendance, Employee, AttendanceStatus } from '@/lib/types';
+import { DailyAttendance, Employee, AttendanceStatus, FieldDutyRequest } from '@/lib/types';
 import { 
   getNepaliDate, 
   getBsMonthAdDates, 
@@ -272,7 +272,24 @@ export default function AttendancePage() {
   const { t, language } = useLanguage();
   const { role } = useAuth();
 
+  // Handle Admin Approval / Rejection of Mobile Attendance & Field Duty
+  const handleApproveDuty = async (id: string, newStatus: 'approved' | 'rejected') => {
+    try {
+      await fetch('/api/field-duty', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id,
+          status: newStatus,
+          approved_by: 'Master Admin'
+        })
+      });
+      syncBiometricPunches(true);
+    } catch (e) {}
+  };
+
   // Primary attendance records
+  const [pendingMobileDuties, setPendingMobileDuties] = useState<FieldDutyRequest[]>([]);
   const [records, setRecords] = useState<DailyAttendance[]>(() => {
     if (typeof window !== 'undefined') {
       const saved = localStorage.getItem('goinfi_attendance_records');
@@ -562,6 +579,17 @@ export default function AttendancePage() {
         totalLogs: data.cached_logs_count || (data.recent_logs ? data.recent_logs.length : 0)
       });
 
+      // Fetch field duty & mobile attendance requests
+      let approvedDuties: FieldDutyRequest[] = [];
+      try {
+        const fdRes = await fetch('/api/field-duty');
+        const fdData = await fdRes.json();
+        if (fdData.success && Array.isArray(fdData.requests)) {
+          setPendingMobileDuties(fdData.requests.filter((r: FieldDutyRequest) => r.status === 'pending'));
+          approvedDuties = fdData.requests.filter((r: FieldDutyRequest) => r.status === 'approved');
+        }
+      } catch (e) {}
+
       if (data.recent_logs && Array.isArray(data.recent_logs)) {
         setRawBiometricLogs(data.recent_logs);
         // Load staff list for lookup
@@ -628,6 +656,50 @@ export default function AttendancePage() {
               punchesByPinDate.set(key, { pin, date: punchDate, logs: [] });
             }
             punchesByPinDate.get(key)!.logs.push(log);
+          }
+
+          // Merge ONLY APPROVED mobile/field duties into attendance calculation
+          for (const duty of approvedDuties) {
+            let pin = String(duty.employee_pin || '').trim();
+            if (!pin && duty.employee_id) {
+              const matched = currentStaff.find((s: any) => s.id === duty.employee_id || String(s.id) === `emp-${duty.employee_id}`);
+              if (matched && matched.biometric_pin) pin = String(matched.biometric_pin).trim();
+            }
+            if (!pin) continue;
+            const dDate = extractDateStr(duty.start_date) || duty.start_date;
+            if (!dDate) continue;
+            const key = `${pin}_${dDate}`;
+            if (!punchesByPinDate.has(key)) {
+              punchesByPinDate.set(key, { pin, date: dDate, logs: [] });
+            }
+            const entry = punchesByPinDate.get(key)!;
+            if (duty.start_time) {
+              const timeStr = duty.start_time.length === 5 ? `${duty.start_time}:00` : duty.start_time;
+              const startIso = `${dDate}T${timeStr}`;
+              if (!entry.logs.some(l => l.punch_time === startIso)) {
+                entry.logs.push({
+                  user_id: pin,
+                  biometric_pin: pin,
+                  punch_time: startIso,
+                  punch_type: 'Check-In',
+                  source: 'approved_field_duty'
+                });
+              }
+            }
+            if (duty.end_time) {
+              const timeStr = duty.end_time.length === 5 ? `${duty.end_time}:00` : duty.end_time;
+              const endIso = `${dDate}T${timeStr}`;
+              if (!entry.logs.some(l => l.punch_time === endIso)) {
+                entry.logs.push({
+                  user_id: pin,
+                  biometric_pin: pin,
+                  punch_time: endIso,
+                  punch_type: 'Check-Out',
+                  source: 'approved_field_duty'
+                });
+              }
+            }
+            entry.logs.sort((a, b) => (a.punch_time || '').localeCompare(b.punch_time || ''));
           }
 
           for (const { pin, date: punchDate, logs: pLogs } of punchesByPinDate.values()) {
@@ -2030,6 +2102,75 @@ export default function AttendancePage() {
             </div>
           </div>
         </div>
+
+        {/* ================================================================= */}
+        {/* PENDING MOBILE & FIELD ATTENDANCE APPROVALS BANNER                */}
+        {/* ================================================================= */}
+        {pendingMobileDuties.length > 0 && (
+          <div className="bg-gradient-to-r from-amber-50 to-orange-50 border-2 border-amber-300 rounded-2xl p-4 shadow-sm mb-4">
+            <div className="flex items-center justify-between flex-wrap gap-2 mb-3">
+              <div className="flex items-center gap-2">
+                <span className="flex h-3 w-3 relative">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
+                  <span className="relative inline-flex rounded-full h-3 w-3 bg-amber-500"></span>
+                </span>
+                <h4 className="text-sm font-bold text-amber-900">
+                  ⚠️ Mobile & Field Attendance Approvals Pending ({pendingMobileDuties.length})
+                </h4>
+                <span className="text-xs text-amber-700 bg-amber-100/80 px-2 py-0.5 rounded-full font-medium">
+                  मोबाइलबाट गरिएको हाजिर Admin ले स्वीकृत गरेपछि मात्र गणना हुनेछ
+                </span>
+              </div>
+              <span className="text-xs text-slate-500 font-medium">
+                Real-Time Review
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+              {pendingMobileDuties.map((pd) => (
+                <div key={pd.id} className="bg-white p-3.5 rounded-xl border border-amber-200 shadow-2xs flex flex-col justify-between gap-3">
+                  <div className="flex items-start gap-2.5">
+                    <div className="w-8 h-8 rounded-full bg-amber-100 text-amber-800 flex items-center justify-center font-bold text-xs shrink-0">
+                      {pd.employee_pin || pd.employee_name?.charAt(0) || 'M'}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="font-bold text-slate-900 text-xs truncate">{pd.employee_name} (PIN #{pd.employee_pin || 'N/A'})</p>
+                      <p className="text-[11px] text-slate-500 truncate">{pd.department_name || 'AP1 Television'}</p>
+                      <div className="mt-1 flex items-center gap-2 text-xs">
+                        <span className="font-bold text-amber-800 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200 text-[11px]">
+                          ⏰ {pd.start_date} @ {pd.start_time}
+                        </span>
+                        <span className="text-[11px] text-slate-600 truncate">
+                          {pd.type === 'MOBILE_PUNCH' ? '📱 Mobile Check-In' : '📍 ' + (pd.location || 'Field Duty')}
+                        </span>
+                      </div>
+                      {pd.remarks && (
+                        <p className="text-[10px] text-slate-400 italic mt-0.5 truncate">{pd.remarks}</p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                    <button
+                      type="button"
+                      onClick={() => handleApproveDuty(pd.id, 'approved')}
+                      className="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition-colors cursor-pointer shadow-xs flex items-center gap-1"
+                    >
+                      ✓ Approve
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleApproveDuty(pd.id, 'rejected')}
+                      className="px-3 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg text-xs font-bold transition-colors cursor-pointer"
+                    >
+                      ✕ Reject
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* ================================================================= */}
         {/* 5. MAIN ATTENDANCE TABLE WITH RICH COLORED BADGES                */}

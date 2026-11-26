@@ -95,6 +95,8 @@ export default function StaffPortalPage() {
     return [];
   });
 
+  const [todayPendingDuty, setTodayPendingDuty] = useState<FieldDutyRequest | null>(null);
+
   // Active Staff Authentication via Biometric Machine PIN
   const [activePin, setActivePin] = useState<string>(() => {
     if (typeof window !== 'undefined') {
@@ -1253,38 +1255,60 @@ export default function StaffPortalPage() {
           }
         } catch {}
 
-        // ALSO merge any Field Duties for this employee (start_time as Check-In, end_time as Check-Out)
+        // ALSO merge ONLY APPROVED Field Duties / Mobile Punches for this employee
         try {
-          const savedDuties = typeof window !== 'undefined' ? localStorage.getItem('goinfi_field_duties') : null;
-          if (savedDuties && activeEmployee) {
-            const parsedDuties = JSON.parse(savedDuties);
-            if (Array.isArray(parsedDuties)) {
-              parsedDuties.forEach((d: any) => {
-                const isMyDuty = d.employee_id === activeEmployee.id || 
-                                 d.employee_name === activeEmployee.full_name || 
-                                 (pin && String(pin) === '100' && (d.employee_id === 'emp-master' || d.employee_name === 'Gift Risal'));
-                if (isMyDuty) {
-                  const dDate = d.start_date ? d.start_date.split('T')[0].split(' ')[0] : '';
-                  if (dDate) {
-                    if (!logsByDate.has(dDate)) logsByDate.set(dDate, []);
-                    const list = logsByDate.get(dDate)!;
-                    if (d.start_time) {
-                      const startIso = d.start_time.includes('T') ? d.start_time : `${dDate}T${d.start_time.length === 5 ? d.start_time + ':00' : d.start_time}`;
-                      if (!list.some(x => x.punch_time === startIso)) {
-                        list.push({ punch_time: startIso, punch_type: 'Check-In', source: 'field_duty' });
-                      }
+          let allDutiesList: FieldDutyRequest[] = [];
+          try {
+            const fdRes = await fetch(`/api/field-duty?pin=${pin}`);
+            const fdData = await fdRes.json();
+            if (fdData.success && Array.isArray(fdData.requests)) {
+              allDutiesList = fdData.requests;
+              setMyDuties(allDutiesList);
+              if (typeof window !== 'undefined') {
+                localStorage.setItem('goinfi_field_duties', JSON.stringify(allDutiesList));
+              }
+            }
+          } catch (e) {}
+
+          if (allDutiesList.length === 0 && typeof window !== 'undefined') {
+            const savedDuties = localStorage.getItem('goinfi_field_duties');
+            if (savedDuties) allDutiesList = JSON.parse(savedDuties);
+          }
+
+          const todayStr = getLocalDateStr();
+          let pendingForToday: FieldDutyRequest | null = null;
+
+          if (allDutiesList.length > 0 && activeEmployee) {
+            allDutiesList.forEach((d: any) => {
+              const isMyDuty = d.employee_id === activeEmployee.id || 
+                               d.employee_name === activeEmployee.full_name || 
+                               (pin && String(pin) === '100' && (d.employee_id === 'emp-master' || d.employee_name === 'Gift Risal'));
+              if (isMyDuty) {
+                const dDate = d.start_date ? d.start_date.split('T')[0].split(' ')[0] : '';
+                if (dDate === todayStr && d.status === 'pending') {
+                  pendingForToday = d;
+                }
+                // ONLY MERGE IF STATUS IS APPROVED!
+                if (dDate && d.status === 'approved') {
+                  if (!logsByDate.has(dDate)) logsByDate.set(dDate, []);
+                  const list = logsByDate.get(dDate)!;
+                  if (d.start_time) {
+                    const startIso = d.start_time.includes('T') ? d.start_time : `${dDate}T${d.start_time.length === 5 ? d.start_time + ':00' : d.start_time}`;
+                    if (!list.some(x => x.punch_time === startIso)) {
+                      list.push({ punch_time: startIso, punch_type: 'Check-In', source: 'field_duty_approved' });
                     }
-                    if (d.end_time) {
-                      const endIso = d.end_time.includes('T') ? d.end_time : `${dDate}T${d.end_time.length === 5 ? d.end_time + ':00' : d.end_time}`;
-                      if (!list.some(x => x.punch_time === endIso)) {
-                        list.push({ punch_time: endIso, punch_type: 'Check-Out', source: 'field_duty' });
-                      }
+                  }
+                  if (d.end_time) {
+                    const endIso = d.end_time.includes('T') ? d.end_time : `${dDate}T${d.end_time.length === 5 ? d.end_time + ':00' : d.end_time}`;
+                    if (!list.some(x => x.punch_time === endIso)) {
+                      list.push({ punch_time: endIso, punch_type: 'Check-Out', source: 'field_duty_approved' });
                     }
                   }
                 }
-              });
-            }
+              }
+            });
           }
+          setTodayPendingDuty(pendingForToday);
         } catch {}
 
         // Auto-sync today's mobile/field punches to cloud server so Admin site sees them instantly
@@ -1447,83 +1471,41 @@ export default function StaffPortalPage() {
     const now = new Date();
     const hours = String(now.getHours()).padStart(2, '0');
     const minutes = String(now.getMinutes()).padStart(2, '0');
-    const seconds = String(now.getSeconds()).padStart(2, '0');
+    const nowTime = `${hours}:${minutes}`;
     const todayStr = getLocalDateStr();
-    const punchIso = `${todayStr}T${hours}:${minutes}:${seconds}`;
     const pin = String(activeEmployee.biometric_pin || '').trim();
 
-    // 1. Update localStorage goinfi_attendance_records
-    try {
-      const savedAtt = typeof window !== 'undefined' ? localStorage.getItem('goinfi_attendance_records') : null;
-      let attList: DailyAttendance[] = savedAtt ? JSON.parse(savedAtt) : [];
-      const existingIdx = attList.findIndex(r => String(r.employee_pin).trim() === pin && (extractDateStr(r.date) === todayStr || extractDateStr(r.in_time) === todayStr));
+    // Submit as Mobile Attendance Request with status: 'pending' (Awaiting Admin Approval)
+    const newReq: FieldDutyRequest = {
+      id: `mob-${pin}-${todayStr}-${Date.now()}`,
+      employee_id: activeEmployee.id,
+      employee_pin: pin,
+      employee_name: activeEmployee.full_name,
+      employee_photo: activeEmployee.photo_url,
+      department_name: activeEmployee.department_name,
+      type: 'MOBILE_PUNCH',
+      start_date: todayStr,
+      end_date: todayStr,
+      start_time: nowTime,
+      end_time: punchType === 'Check-Out' ? nowTime : undefined,
+      location: 'Mobile Portal',
+      purpose: `${punchType} via Mobile Portal`,
+      status: 'pending', // PENDING ADMIN APPROVAL
+      applied_at: new Date().toISOString(),
+      remarks: `मोबाइलबाट ${nowTime} मा ${punchType} (Admin Approval Pending)`
+    };
 
-      if (existingIdx !== -1) {
-        const existing = attList[existingIdx];
-        if (punchType === 'Check-In' && !existing.in_time) {
-          attList[existingIdx] = { ...existing, in_time: punchIso, remarks: 'Mobile App Punch' };
-        } else if (punchType === 'Check-Out') {
-          const inT = existing.in_time;
-          let workedHours = 0;
-          if (inT) {
-            const diffMs = new Date(punchIso).getTime() - new Date(inT).getTime();
-            if (diffMs > 0) workedHours = Math.round((diffMs / (1000 * 60 * 60)) * 10) / 10;
-          }
-          attList[existingIdx] = {
-            ...existing,
-            out_time: punchIso,
-            worked_hours: workedHours > 0 ? workedHours : existing.worked_hours,
-            remarks: 'Mobile App Punch'
-          };
-        }
-      } else {
-        const newRec: DailyAttendance = {
-          id: `mob-${pin}-${todayStr}-${Date.now()}`,
-          employee_id: activeEmployee.id,
-          employee_name: activeEmployee.full_name,
-          employee_pin: pin,
-          department_name: activeEmployee.department_name,
-          designation: activeEmployee.designation,
-          date: todayStr,
-          in_time: punchIso,
-          out_time: punchType === 'Check-Out' ? punchIso : undefined,
-          status: 'PRESENT',
-          late_minutes: 0,
-          early_exit_minutes: 0,
-          overtime_minutes: 0,
-          worked_hours: 0,
-          source: 'mobile',
-          remarks: 'Mobile App Punch'
-        };
-        attList.unshift(newRec);
-      }
-      localStorage.setItem('goinfi_attendance_records', JSON.stringify(attList));
-    } catch (e) {}
+    setTodayPendingDuty(newReq);
 
-    // 2. Also push to /api/biometric/sync so it syncs across all devices!
     try {
-      await fetch('/api/biometric/sync', {
+      await fetch('/api/field-duty', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-biometric-secret': 'goinfi_secure_zk_secret_2026'
-        },
-        body: JSON.stringify({
-          logs: [{
-            user_id: pin,
-            biometric_pin: pin,
-            employee_name: activeEmployee.full_name,
-            punch_time: punchIso,
-            punch_type: punchType,
-            verify_type: 1,
-            device_ip: 'Mobile-Portal'
-          }],
-          device_ip: 'Mobile-Portal'
-        })
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(newReq)
       });
+      alert(`तपाईंको ${punchType === 'Check-In' ? 'Check-In' : 'Check-Out'} (${nowTime}) दर्ता भयो।\nAdmin ले स्वीकृत (Approve) गरेपछि मात्र हाजिर प्रमाणित हुनेछ।`);
     } catch (e) {}
 
-    // 3. Immediately refresh
     fetchBiometricAttendance(true);
   };
 
@@ -3494,6 +3476,21 @@ export default function StaffPortalPage() {
                   </span>
                 </div>
               </div>
+
+              {/* Pending Mobile Attendance Indicator */}
+              {todayPendingDuty && todayPendingDuty.status === 'pending' && (
+                <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-400 text-xs flex items-center gap-2 mb-2">
+                  <Clock className="w-4 h-4 text-amber-400 shrink-0 animate-pulse" />
+                  <div className="min-w-0 flex-1">
+                    <p className="font-bold text-[11px] text-amber-300">
+                      ⏳ Mobile Check-In: {todayPendingDuty.start_time} (Admin Review Pending)
+                    </p>
+                    <p className="text-[10px] text-amber-500/90">
+                      एडमिनले स्वीकृत (Approve) गरेपछि मात्र आधिकारिक रूपमा हाजिर प्रमाणित हुनेछ।
+                    </p>
+                  </div>
+                </div>
+              )}
 
               {/* One-Click Mobile Punch Action */}
               <div className="pt-1.5 border-t border-slate-800/80">

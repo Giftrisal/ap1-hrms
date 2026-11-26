@@ -205,11 +205,12 @@ export interface SystemSettings {
   late_penalty_amount: number;
 }
 
-export type FieldDutyType = 'FIELD_VISIT' | 'WORK_FROM_HOME' | 'CLIENT_MEETING' | 'OFFICIAL_TOUR';
+export type FieldDutyType = 'FIELD_VISIT' | 'WORK_FROM_HOME' | 'CLIENT_MEETING' | 'OFFICIAL_TOUR' | 'MOBILE_PUNCH';
 
 export interface FieldDutyRequest {
   id: string;
   employee_id: string;
+  employee_pin?: string;
   employee_name?: string;
   employee_photo?: string;
   department_name?: string;
@@ -223,6 +224,7 @@ export interface FieldDutyRequest {
   status: 'pending' | 'approved' | 'rejected';
   applied_at: string;
   approved_by?: string;
+  approved_at?: string;
   remarks?: string;
   return_to_office?: boolean; // true: returns to office to punch on machine; false: punches out directly from portal to go home
   checkout_source?: 'biometric' | 'portal';

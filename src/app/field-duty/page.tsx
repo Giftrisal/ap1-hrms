@@ -9,6 +9,7 @@ import { useAuth } from '@/lib/auth/auth-context';
 import { getNepaliDate } from '@/lib/nepali-date';
 import NepaliDatePicker from '@/components/common/NepaliDatePicker';
 import { 
+  Smartphone,
   MapPin, 
   Home, 
   Briefcase, 
@@ -45,6 +46,19 @@ export default function FieldDutyPage() {
     return initialEmployees;
   });
 
+  const fetchFieldDutyRequests = async () => {
+    try {
+      const res = await fetch('/api/field-duty');
+      const d = await res.json();
+      if (d.success && Array.isArray(d.requests)) {
+        setRequests(d.requests);
+        if (typeof window !== 'undefined') {
+          localStorage.setItem('goinfi_field_duty_requests', JSON.stringify(d.requests));
+        }
+      }
+    } catch (e) {}
+  };
+
   useEffect(() => {
     fetch('/api/staff')
       .then(res => res.json())
@@ -58,6 +72,10 @@ export default function FieldDutyPage() {
         }
       })
       .catch(() => {});
+
+    fetchFieldDutyRequests();
+    const interval = setInterval(fetchFieldDutyRequests, 15000);
+    return () => clearInterval(interval);
   }, []);
 
   const [requests, setRequests] = useState<FieldDutyRequest[]>(() => {
@@ -136,6 +154,15 @@ export default function FieldDutyPage() {
 
     saveRequests([newReq, ...requests]);
     setIsModalOpen(false);
+
+    try {
+      fetch('/api/field-duty', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(newReq)
+      }).then(() => fetchFieldDutyRequests()).catch(() => {});
+    } catch (e) {}
+
     setFormData({
       employee_id: currentUser?.id || employees[0]?.id || 'emp-1',
       type: 'FIELD_VISIT',
@@ -148,19 +175,33 @@ export default function FieldDutyPage() {
     });
   };
 
-  const handleUpdateStatus = (id: string, newStatus: 'approved' | 'rejected') => {
+  const handleUpdateStatus = async (id: string, newStatus: 'approved' | 'rejected') => {
     const updated = requests.map(r => {
       if (r.id === id) {
         return {
           ...r,
           status: newStatus,
           approved_by: currentUser?.full_name || 'Admin / HR',
+          approved_at: new Date().toISOString(),
           remarks: newStatus === 'approved' ? 'Approved for attendance credit' : 'Rejected by Management'
         };
       }
       return r;
     });
     saveRequests(updated);
+
+    try {
+      await fetch('/api/field-duty', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id,
+          status: newStatus,
+          approved_by: currentUser?.full_name || 'Admin / HR'
+        })
+      });
+      fetchFieldDutyRequests();
+    } catch (e) {}
   };
 
   const filteredRequests = requests.filter(r => {
@@ -174,6 +215,12 @@ export default function FieldDutyPage() {
 
   const getTypeBadge = (type: FieldDutyType) => {
     switch (type) {
+      case 'MOBILE_PUNCH':
+        return (
+          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">
+            <Smartphone className="w-3 h-3 text-emerald-600" /> Mobile Attendance
+          </span>
+        );
       case 'FIELD_VISIT':
         return (
           <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium bg-blue-50 text-blue-700 border border-blue-200">
