@@ -66,6 +66,19 @@ import {
 import { generatePayslipPdf } from '@/lib/pdf/payslip-generator';
 import { exportIndividualStaffMonthlyExcel } from '@/lib/individual-staff-excel';
 
+function getLocalDateStr(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function extractDateStr(dateOrTimeStr?: string | null): string {
+  if (!dateOrTimeStr) return '';
+  const s = String(dateOrTimeStr).trim();
+  if (s.includes('T')) return s.split('T')[0];
+  if (s.includes(' ')) return s.split(' ')[0];
+  return s.slice(0, 10);
+}
+
 export default function StaffPortalPage() {
   const [employees, setEmployees] = useState<Employee[]>(() => {
     if (typeof window !== 'undefined') {
@@ -1809,6 +1822,7 @@ export default function StaffPortalPage() {
   const [fdEndTime, setFdEndTime] = useState('18:00');
   const [fdLocation, setFdLocation] = useState('');
   const [fdPurpose, setFdPurpose] = useState('');
+  const [fdReturnToOffice, setFdReturnToOffice] = useState<boolean>(true);
   const [fdSuccess, setFdSuccess] = useState(false);
 
   // Load assets assigned to this employee
@@ -1900,6 +1914,68 @@ export default function StaffPortalPage() {
     }, 2000);
   };
 
+  // Handle Field Duty Check-Out from Portal (for direct home from field)
+  const handleFieldDutyCheckOut = (dutyId: string) => {
+    const now = new Date();
+    const hours = String(now.getHours()).padStart(2, '0');
+    const minutes = String(now.getMinutes()).padStart(2, '0');
+    const nowTime = `${hours}:${minutes}`;
+    const nowTimeAmPm = now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true });
+
+    let allDuties: FieldDutyRequest[] = [];
+    try {
+      const saved = localStorage.getItem('goinfi_field_duties');
+      if (saved) allDuties = JSON.parse(saved);
+    } catch (e) {}
+
+    const updated = allDuties.map(d => {
+      if (d.id === dutyId) {
+        return {
+          ...d,
+          end_time: nowTime,
+          status: 'approved' as const, // Auto-approve field checkout when staff submits
+          remarks: `${d.remarks || ''} (फिल्डबाट ${nowTimeAmPm} मा Check-Out सम्पन्न)`
+        };
+      }
+      return d;
+    });
+
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('goinfi_field_duties', JSON.stringify(updated));
+    }
+    setMyDuties(prev => prev.map(d => d.id === dutyId ? { ...d, end_time: nowTime, status: 'approved' } : d));
+
+    // Also update today's attendance record with this out_time
+    try {
+      const todayStr = getLocalDateStr();
+      const savedAtt = typeof window !== 'undefined' ? localStorage.getItem('goinfi_attendance_records') : null;
+      if (savedAtt && activeEmployee) {
+        const attList: DailyAttendance[] = JSON.parse(savedAtt);
+        const pin = String(activeEmployee.biometric_pin || '').trim();
+        const existingIdx = attList.findIndex(r => String(r.employee_pin).trim() === pin && (extractDateStr(r.date) === todayStr || extractDateStr(r.in_time) === todayStr));
+
+        const outIso = `${todayStr}T${nowTime}:00`;
+        if (existingIdx !== -1) {
+          const inT = attList[existingIdx].in_time;
+          let workedHours = 0;
+          if (inT) {
+            const diffMs = new Date(outIso).getTime() - new Date(inT).getTime();
+            if (diffMs > 0) workedHours = Math.round((diffMs / (1000 * 60 * 60)) * 10) / 10;
+          }
+          attList[existingIdx] = {
+            ...attList[existingIdx],
+            out_time: outIso,
+            worked_hours: workedHours > 0 ? workedHours : attList[existingIdx].worked_hours,
+            remarks: `Field Duty (${nowTimeAmPm} Portal Check-Out)`
+          };
+          localStorage.setItem('goinfi_attendance_records', JSON.stringify(attList));
+        }
+      }
+    } catch (e) {}
+
+    fetchBiometricAttendance(true);
+  };
+
   // Handle Field Duty Apply
   const handleApplyFieldDuty = (e: React.FormEvent) => {
     e.preventDefault();
@@ -1915,12 +1991,16 @@ export default function StaffPortalPage() {
       start_date: fdDate,
       end_date: fdDate,
       start_time: fdStartTime,
-      end_time: fdEndTime,
+      end_time: fdReturnToOffice ? undefined : (fdEndTime || undefined),
       location: fdLocation,
       purpose: fdPurpose,
       status: 'pending',
       applied_at: new Date().toISOString(),
-      remarks: 'Submitted via Mobile Staff Portal'
+      remarks: fdReturnToOffice 
+        ? 'फिल्ड सकेर अफिस फर्कने (मेशिनमा आउट हुनेछ)' 
+        : 'फिल्डबाट सिधै घर जाने (पोर्टलबाट आउट हुनेछ)',
+      return_to_office: fdReturnToOffice,
+      checkout_source: fdReturnToOffice ? 'biometric' : 'portal'
     };
 
     let allDuties: FieldDutyRequest[] = [];
@@ -1939,6 +2019,7 @@ export default function StaffPortalPage() {
       setIsFdModalOpen(false);
       setFdLocation('');
       setFdPurpose('');
+      setFdEndTime('18:00');
     }, 2000);
   };
 
@@ -3889,13 +3970,22 @@ export default function StaffPortalPage() {
                 <div className="space-y-2">
                   {myDuties.map(duty => (
                     <div key={duty.id} className="p-3 bg-slate-950 rounded-2xl border border-slate-800 text-xs space-y-1.5">
-                      <div className="flex items-center justify-between">
-                        <span className="font-bold text-amber-400">
-                          {duty.type === 'FIELD_VISIT' ? 'Field Visit' : 
-                           duty.type === 'CLIENT_MEETING' ? 'Client Meeting' : 
-                           duty.type === 'WORK_FROM_HOME' ? 'Work From Home' : 'Official Tour'}
-                        </span>
-                        <span className={`px-2 py-0.2 rounded-full text-[10px] font-bold ${
+                      <div className="flex items-center justify-between gap-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-bold text-amber-400">
+                            {duty.type === 'FIELD_VISIT' ? 'Field Visit' : 
+                             duty.type === 'CLIENT_MEETING' ? 'Client Meeting' : 
+                             duty.type === 'WORK_FROM_HOME' ? 'Work From Home' : 'Official Tour'}
+                          </span>
+                          <span className={`px-2 py-0.5 rounded-full text-[9px] font-semibold border ${
+                            duty.return_to_office !== false
+                              ? 'bg-purple-500/10 text-purple-300 border-purple-500/30'
+                              : 'bg-emerald-500/10 text-emerald-300 border-emerald-500/30'
+                          }`}>
+                            {duty.return_to_office !== false ? '🏢 अफिस फर्कने' : '🏠 सिधै घर जाने'}
+                          </span>
+                        </div>
+                        <span className={`px-2 py-0.2 rounded-full text-[10px] font-bold shrink-0 ${
                           duty.status === 'approved' ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30' :
                           duty.status === 'rejected' ? 'bg-rose-500/10 text-rose-400 border border-rose-500/30' :
                           'bg-amber-500/10 text-amber-400 border border-amber-500/30'
@@ -3907,12 +3997,26 @@ export default function StaffPortalPage() {
                         <span>📅 {duty.start_date}</span>
                         {duty.start_time && (
                           <span className="text-fuchsia-300 font-mono font-bold bg-purple-950/60 px-2 py-0.5 rounded-lg border border-purple-800/40">
-                            🕒 {duty.start_time} - {duty.end_time || duty.start_time}
+                            🕒 {duty.start_time} - {duty.end_time || (duty.return_to_office !== false ? 'मेशिनमा आउट' : 'कार्यरत (Ongoing)')}
                           </span>
                         )}
                       </div>
                       <p className="text-slate-300 text-[11px]">📍 {duty.location}</p>
                       <p className="text-slate-400 text-[11px] italic">&quot;{duty.purpose}&quot;</p>
+
+                      {/* If Direct Home and End Time not marked yet, show 1-click Check-Out button */}
+                      {duty.return_to_office === false && !duty.end_time && (
+                        <div className="pt-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleFieldDutyCheckOut(duty.id)}
+                            className="w-full py-2 px-3 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-md active:scale-95 transition-all cursor-pointer"
+                          >
+                            <CheckCircle2 className="w-4 h-4 text-white" />
+                            <span>🏁 फिल्ड ड्युटी सम्पन्न / Check-Out Now</span>
+                          </button>
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -4547,9 +4651,51 @@ export default function StaffPortalPage() {
                   />
                 </div>
 
+                {/* Field Destination / Checkout Preference */}
+                <div className="space-y-1.5 pt-1">
+                  <label className="block text-slate-300 font-semibold">फिल्ड सकेपछि के गर्ने? (After Field Duty) *</label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setFdReturnToOffice(true)}
+                      className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                        fdReturnToOffice
+                          ? 'bg-purple-950/80 border-purple-500 text-white shadow-sm ring-1 ring-purple-500'
+                          : 'bg-slate-800/80 border-slate-700 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5 font-bold text-[11px]">
+                        <Building className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+                        <span>अफिस फर्कने</span>
+                      </div>
+                      <p className="text-[10px] text-slate-400 mt-1 leading-tight">
+                        मेशिनमै औँठा हानेर आउट गर्ने
+                      </p>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setFdReturnToOffice(false)}
+                      className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                        !fdReturnToOffice
+                          ? 'bg-purple-950/80 border-purple-500 text-white shadow-sm ring-1 ring-purple-500'
+                          : 'bg-slate-800/80 border-slate-700 text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5 font-bold text-[11px]">
+                        <Home className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                        <span>सिधै घर जाने</span>
+                      </div>
+                      <p className="text-[10px] text-slate-400 mt-1 leading-tight">
+                        पोर्टलबाटै आउट समय दर्ता गर्ने
+                      </p>
+                    </button>
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-2 gap-2.5">
                   <div>
-                    <label className="block text-slate-300 font-semibold mb-1">Start Time *</label>
+                    <label className="block text-slate-300 font-semibold mb-1">Start Time (निस्किने समय) *</label>
                     <input
                       type="time"
                       required
@@ -4559,14 +4705,23 @@ export default function StaffPortalPage() {
                     />
                   </div>
                   <div>
-                    <label className="block text-slate-300 font-semibold mb-1">End Time *</label>
-                    <input
-                      type="time"
-                      required
-                      value={fdEndTime}
-                      onChange={e => setFdEndTime(e.target.value)}
-                      className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-xl text-white font-medium"
-                    />
+                    <label className="block text-slate-300 font-semibold mb-1">
+                      {fdReturnToOffice ? 'End Time (आउट समय)' : 'End Time (ऐच्छिक)'}
+                    </label>
+                    {fdReturnToOffice ? (
+                      <div className="px-3 py-2 bg-slate-900 border border-slate-800 rounded-xl text-purple-300 font-medium text-xs flex items-center justify-between h-[38px]">
+                        <span>अफिस मेशिनमा</span>
+                        <span className="text-[10px] text-slate-500">Auto</span>
+                      </div>
+                    ) : (
+                      <input
+                        type="time"
+                        value={fdEndTime}
+                        onChange={e => setFdEndTime(e.target.value)}
+                        placeholder="थाहा नभए खाली छोड्नुहोस्"
+                        className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-xl text-white font-medium"
+                      />
+                    )}
                   </div>
                 </div>
 

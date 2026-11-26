@@ -224,6 +224,8 @@ export interface FieldDutyRequest {
   applied_at: string;
   approved_by?: string;
   remarks?: string;
+  return_to_office?: boolean; // true: returns to office to punch on machine; false: punches out directly from portal to go home
+  checkout_source?: 'biometric' | 'portal';
 }
 
 export type AssetCategory = 
