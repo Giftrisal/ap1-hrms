@@ -102,53 +102,45 @@ export default function DashboardPage() {
               (a.punch_time || '').localeCompare(b.punch_time || '')
             );
 
+            // Group punches by pin to avoid stale punch retention
+            const dashPunchesByPin = new Map<string, any[]>();
             for (const log of chronLogs) {
               const pin = String(log.user_id || log.biometric_pin || '').trim();
-              if (!pin) continue;
-
-              // Strictly ignore past days' punches for today's live dashboard
+              if (!pin || pin === '999') continue;
               const punchDate = log.punch_time ? log.punch_time.split('T')[0].split(' ')[0] : '';
-              if (punchDate && punchDate !== todayStr) {
-                continue;
-              }
+              if (punchDate && punchDate !== todayStr) continue;
 
               const matchedEmp = employees.find(
                 e => String(e.biometric_pin) === pin || String(e.id) === pin || String(e.id) === `emp-${pin}`
               );
+              if (!matchedEmp || matchedEmp.is_master_admin) continue;
 
-              // STRICT VALIDATION: If this PIN does not belong to any active enrolled staff in the directory, or is Master Admin (999), DO NOT register attendance!
-              if (!matchedEmp || pin === '999' || matchedEmp.is_master_admin) {
-                continue;
-              }
+              if (!dashPunchesByPin.has(pin)) dashPunchesByPin.set(pin, []);
+              dashPunchesByPin.get(pin)!.push(log);
+            }
+
+            for (const [pin, pLogs] of dashPunchesByPin.entries()) {
+              const matchedEmp = employees.find(
+                e => String(e.biometric_pin) === pin || String(e.id) === pin || String(e.id) === `emp-${pin}`
+              )!;
 
               const empName = matchedEmp.full_name;
               const deptName = matchedEmp.department_name || 'AP1 Media / Operations';
               const designation = matchedEmp.designation || 'Staff Member';
-              const punchTime = log.punch_time;
+
+              const newIn = pLogs[0].punch_time;
+              const newOut = pLogs.length > 1 ? pLogs[pLogs.length - 1].punch_time : undefined;
+
+              let workedHours = 0;
+              if (newIn && newOut && newIn !== newOut) {
+                const diffMs = new Date(newOut).getTime() - new Date(newIn).getTime();
+                if (diffMs > 0) {
+                  workedHours = Math.round((diffMs / 3600000) * 10) / 10;
+                }
+              }
 
               const idx = updated.findIndex((a) => a.employee_pin === pin && (a.date === todayStr || !a.date));
               if (idx !== -1) {
-                let newIn = updated[idx].in_time;
-                let newOut = updated[idx].out_time;
-
-                if (newIn && newIn.split('T')[0].split(' ')[0] !== todayStr) newIn = punchTime;
-                if (newOut && newOut.split('T')[0].split(' ')[0] !== todayStr) newOut = undefined;
-
-                if (!newIn || punchTime < newIn) {
-                  if (newIn && !newOut) newOut = newIn;
-                  newIn = punchTime;
-                } else if (punchTime > newIn) {
-                  if (!newOut || punchTime > newOut) newOut = punchTime;
-                }
-
-                let workedHours = updated[idx].worked_hours || 0;
-                if (newIn && newOut && newIn !== newOut) {
-                  const diffMs = new Date(newOut).getTime() - new Date(newIn).getTime();
-                  if (diffMs > 0) {
-                    workedHours = Math.round((diffMs / 3600000) * 10) / 10;
-                  }
-                }
-
                 updated[idx] = {
                   ...updated[idx],
                   employee_name: empName,
@@ -163,7 +155,6 @@ export default function DashboardPage() {
                   remarks: 'Live Biometric Machine Punch'
                 };
               } else {
-                const isOutPunch = log.punch_type === 'Check-Out' || log.punch_type === 1;
                 updated.unshift({
                   id: `live-${pin}-${Date.now()}`,
                   employee_id: matchedEmp.id,
@@ -172,13 +163,13 @@ export default function DashboardPage() {
                   department_name: deptName,
                   designation: designation,
                   date: todayStr,
-                  in_time: punchTime,
-                  out_time: isOutPunch ? punchTime : undefined,
+                  in_time: newIn,
+                  out_time: newOut,
                   status: 'PRESENT',
                   late_minutes: 0,
                   early_exit_minutes: 0,
                   overtime_minutes: 0,
-                  worked_hours: 0,
+                  worked_hours: workedHours,
                   source: 'biometric',
                   remarks: 'Live Biometric Machine Punch'
                 });

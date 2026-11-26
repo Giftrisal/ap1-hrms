@@ -614,16 +614,23 @@ export default function AttendancePage() {
             (a.punch_time || '').localeCompare(b.punch_time || '')
           );
 
+          // Group punches chronologically by PIN and Date to avoid stale punch retention
+          const punchesByPinDate = new Map<string, { pin: string; date: string; logs: any[] }>();
           for (const log of chronLogs) {
             const pin = String(log.user_id || log.biometric_pin || '').trim();
-            // Ignore factory test punches (1, 2, 999) and invalid empty pins
             if (!pin || pin === '999' || pin === '1' || pin === '2') continue;
-
-            // Reject any garbled non-numeric noise or pre-2024 corrupted timestamps
             if (!/^\d+$/.test(pin)) continue;
             const punchYear = new Date(log.punch_time).getFullYear();
             if (isNaN(punchYear) || punchYear < 2024) continue;
+            const punchDate = extractDateStr(log.punch_time) || getLocalDateStr();
+            const key = `${pin}_${punchDate}`;
+            if (!punchesByPinDate.has(key)) {
+              punchesByPinDate.set(key, { pin, date: punchDate, logs: [] });
+            }
+            punchesByPinDate.get(key)!.logs.push(log);
+          }
 
+          for (const { pin, date: punchDate, logs: pLogs } of punchesByPinDate.values()) {
             const matchedEmp = currentStaff.find(
               (s: any) => String(s.biometric_pin) === pin || String(s.id) === pin || String(s.id) === `emp-${pin}`
             );
@@ -638,46 +645,26 @@ export default function AttendancePage() {
             const deptName = matchedEmp?.department_name || 'AP1 Television';
             const designation = matchedEmp?.designation || (matchedEmp ? 'Staff' : 'New Punch');
             const photo = matchedEmp?.photo_url;
-            const punchTime = log.punch_time;
-            const punchDate = extractDateStr(punchTime) || getLocalDateStr();
 
-            // PURE SAME-DAY PUNCH PAIRING (NO NIGHT SHIFT / ZERO CROSS-DAY PAIRING):
-            // Every punch strictly belongs to punchDate. Earliest = In, Latest = Out.
+            // Earliest punch in server logs is ALWAYS in_time
+            const newIn = pLogs[0].punch_time;
+            // Latest punch (if distinct and later than newIn) is ALWAYS out_time
+            const newOut = pLogs.length > 1 ? pLogs[pLogs.length - 1].punch_time : undefined;
+
+            let workedHours = 0;
+            if (newIn && newOut && newIn !== newOut) {
+              const diffMs = new Date(newOut).getTime() - new Date(newIn).getTime();
+              if (diffMs > 0) {
+                workedHours = Math.round((diffMs / (1000 * 60 * 60)) * 10) / 10;
+              }
+            }
+
             const existingIdx = updated.findIndex(
               (r) => String(r.employee_pin) === pin && (extractDateStr(r.date) || extractDateStr(r.in_time)) === punchDate
             );
 
             if (existingIdx !== -1) {
               const existing = updated[existingIdx];
-              let newIn = existing.in_time;
-              let newOut = existing.out_time;
-
-              // Strictly ensure in_time and out_time belong to punchDate
-              if (newIn && extractDateStr(newIn) !== punchDate) newIn = punchTime;
-              if (newOut && extractDateStr(newOut) !== punchDate) newOut = undefined;
-
-              // Earliest punch is ALWAYS in_time
-              // Latest punch (if later than in_time) is ALWAYS out_time
-              if (!newIn || punchTime < newIn) {
-                if (newIn && !newOut) {
-                  newOut = newIn;
-                }
-                newIn = punchTime;
-              } else if (punchTime > newIn) {
-                if (!newOut || punchTime > newOut) {
-                  newOut = punchTime;
-                }
-              }
-
-              // Calculate worked hours ONLY when both In and Out punches exist
-              let workedHours = 0;
-              if (newIn && newOut && newIn !== newOut) {
-                const diffMs = new Date(newOut).getTime() - new Date(newIn).getTime();
-                if (diffMs > 0) {
-                  workedHours = Math.round((diffMs / (1000 * 60 * 60)) * 10) / 10;
-                }
-              }
-
               const wasWeekOff = existing.status === 'WEEK_OFF' || existing.status === 'WEEKEND' || Boolean(existing.is_holiday_work);
               const holidayStatus = wasWeekOff 
                 ? (existing.holiday_work_status || 'PENDING_APPROVAL')
@@ -704,7 +691,6 @@ export default function AttendancePage() {
                 hasChanges = true;
               }
             } else {
-              const isOutPunch = log.punch_type === 'Check-Out' || log.punch_type === 1;
               const newRec: DailyAttendance = {
                 id: `zk-${pin}-${punchDate}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
                 employee_id: matchedEmp?.id || `unassigned-${pin}`,
@@ -714,13 +700,13 @@ export default function AttendancePage() {
                 designation: designation,
                 employee_photo: (photo && !photo.startsWith('data:')) ? photo : undefined,
                 date: punchDate,
-                in_time: log.punch_time,
-                out_time: isOutPunch ? log.punch_time : undefined,
+                in_time: newIn,
+                out_time: newOut,
                 status: 'PRESENT',
                 late_minutes: 0,
                 early_exit_minutes: 0,
                 overtime_minutes: 0,
-                worked_hours: 0, // 0 until checked out!
+                worked_hours: workedHours,
                 source: 'biometric',
                 remarks: matchedEmp ? 'ZKTeco Live Machine' : '⚠️ Unregistered PIN'
               };
