@@ -1287,6 +1287,35 @@ export default function StaffPortalPage() {
           }
         } catch {}
 
+        // Auto-sync today's mobile/field punches to cloud server so Admin site sees them instantly
+        try {
+          const todayStr = getLocalDateStr();
+          const todayLogs = logsByDate.get(todayStr);
+          if (todayLogs && todayLogs.length > 0 && pin) {
+            const localPunches = todayLogs.filter(l => l.source === 'local_attendance' || l.source === 'field_duty');
+            if (localPunches.length > 0) {
+              fetch('/api/biometric/sync', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'x-biometric-secret': 'goinfi_secure_zk_secret_2026'
+                },
+                body: JSON.stringify({
+                  device_ip: 'Mobile-Portal-AutoSync',
+                  logs: localPunches.map(l => ({
+                    user_id: pin,
+                    biometric_pin: pin,
+                    punch_time: l.punch_time,
+                    punch_type: l.punch_type || 'Check-In',
+                    verify_type: 1,
+                    employee_name: activeEmployee?.full_name || 'Staff'
+                  }))
+                })
+              }).catch(() => {});
+            }
+          }
+        } catch (e) {}
+
         const dailyList: StaffDailyDuty[] = [];
         const sortedDates = Array.from(logsByDate.keys()).sort((a, b) => b.localeCompare(a));
 
@@ -2097,6 +2126,32 @@ export default function StaffPortalPage() {
       }
     } catch (e) {}
 
+    // Sync field checkout directly to central biometric server
+    try {
+      const pin = String(activeEmployee?.biometric_pin || '').trim();
+      const todayStr = getLocalDateStr();
+      if (pin) {
+        fetch('/api/biometric/sync', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-biometric-secret': 'goinfi_secure_zk_secret_2026'
+          },
+          body: JSON.stringify({
+            device_ip: 'Mobile-Portal-FieldDuty',
+            logs: [{
+              user_id: pin,
+              biometric_pin: pin,
+              punch_time: `${todayStr}T${nowTime}:00`,
+              punch_type: 'Check-Out',
+              verify_type: 1,
+              employee_name: activeEmployee?.full_name || 'Staff'
+            }]
+          })
+        }).catch(() => {});
+      }
+    } catch (e) {}
+
     fetchBiometricAttendance(true);
   };
 
@@ -2137,6 +2192,33 @@ export default function StaffPortalPage() {
     if (typeof window !== 'undefined') {
       localStorage.setItem('goinfi_field_duties', JSON.stringify(updated));
     }
+
+    // Immediately sync Field Duty check-in punch to central biometric server
+    try {
+      const pin = String(activeEmployee?.biometric_pin || '').trim();
+      if (pin && fdDate === getLocalDateStr() && fdStartTime) {
+        const startIso = `${fdDate}T${fdStartTime.length === 5 ? fdStartTime + ':00' : fdStartTime}`;
+        fetch('/api/biometric/sync', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-biometric-secret': 'goinfi_secure_zk_secret_2026'
+          },
+          body: JSON.stringify({
+            device_ip: 'Mobile-Portal-FieldDuty',
+            logs: [{
+              user_id: pin,
+              biometric_pin: pin,
+              punch_time: startIso,
+              punch_type: 'Check-In',
+              verify_type: 1,
+              employee_name: activeEmployee?.full_name || 'Staff'
+            }]
+          })
+        }).catch(() => {});
+      }
+    } catch (e) {}
+
     setFdSuccess(true);
     setTimeout(() => {
       setFdSuccess(false);
